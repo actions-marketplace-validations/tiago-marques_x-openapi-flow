@@ -4,6 +4,27 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+## 1.8.1 - 2026-09-15
+
+### Added
+- **Rich transition fields surfaced in Swagger UI, Redoc, and `export-doc-flows`**: `decision_rule`, `evidence_refs`, `prerequisite_field_refs`, `propagated_field_refs`, `failure_paths`, `compensation_operation_id`, and `async_contract` (`timeout_ms`/`max_retries`/`backoff`) were already accepted by the schema and shown by `export-llm-flows`, but were silently dropped by every human-facing renderer — they read `buildIntermediateModel()`'s lossy codegen model (`targetState`/`triggerType`/`nextOperationId`/`prerequisites` only), shared with the SDK generator. Each transition detail now renders as a nested list under its `trigger_type → target_state` line in all three:
+  - **Swagger UI plugin** (`adapters/ui/swagger-ui/x-openapi-flow-plugin.js`): both the React `OperationSummary` wrapper and the vanilla-JS extension-cell renderer.
+  - **Redoc plugin** (`adapters/ui/redoc/x-openapi-flow-redoc-plugin.js`): operation cards in the Flow / Lifecycle view.
+  - **`export-doc-flows`** Markdown output: a new `- Transitions:` block per operation (the existing `- Next operations:` line is unchanged, so existing consumers aren't affected).
+  - New shared helper `enrichModelWithFlowDetails()` in `adapters/shared/helpers.js` builds a local, enriched copy of the intermediate model from the raw OpenAPI `x-openapi-flow` transitions — `buildIntermediateModel()` itself, and the SDK generator that depends on it, are untouched.
+
+## 1.8.0 - 2026-09-15
+
+### Added
+- **Dual ESM/CJS support**: `x-openapi-flow/package.json` now declares an `exports` map so the root entrypoint and all `lib/*` subpaths (e.g. `x-openapi-flow/lib/runtime-guard`, `x-openapi-flow/lib/state-machine-engine`) can be consumed with native `import` from ESM projects, in addition to the existing `require()` support. No breaking changes — existing CommonJS consumers are unaffected.
+- **Hono adapter for the runtime guard** (`createHonoFlowGuard`, `lib/runtime-guard/hono.js`): enforces lifecycle transitions in Hono apps, following the same pattern as the existing Express/Fastify/NestJS adapters. Exported from `x-openapi-flow/lib/runtime-guard` and typed in `index.d.ts`.
+- **`onDecision` observability example** (`example/runtime-guard/observability/`): wires the runtime guard's `onDecision` hook to Prometheus metrics via `prom-client`, exposing a `Counter` and `Histogram` of guard decisions on a `/metrics` endpoint.
+- **`x-openapi-flow migrate` CLI command**: generates a Markdown (or JSON) migration guide from the same breaking-change detection used by `diff --breaking-only`, with a `Suggested actions` checklist and optional `--out path` to write the guide to a file.
+- **`MongoAdapter` persistence adapter** for the runtime guard (`lib/runtime-guard/adapters.js`): stores resource state in a MongoDB collection (`{ collection, stateField? }`), following the same injected-client pattern as `RedisAdapter`/`GenericSQLAdapter`. Exposes `getCurrentState`, `setState`, `deleteState`, and `forGuard()`.
+- **`async_contract_for_polling` semantic lint rule** (`XFLOW_L310`): flags `trigger_type: polling` transitions that don't declare `async_contract.timeout_ms`, so a polling-based transition always carries a declared bound on how long to keep polling. The `async_contract` schema field (`timeout_ms`, `max_retries`, `backoff`) already existed on the flow schema but was previously unvalidated and unused; this makes it an enforceable, `--semantic`-gated authoring contract like `decision_rule_clarity` and `transition_priority_determinism`. Configurable via `x-openapi-flow.config.json`'s `lint.rules.async_contract_for_polling`.
+- **Python SDK generation** (`x-openapi-flow generate-sdk --lang python`): generates the same flow-aware, lifecycle-gated SDK shape as the TypeScript generator — a `{Resource}ResourceInstance` base class, one subclass per lifecycle state with transition methods, and a `{Resource}Resource` service class with auto-prerequisite resolution — from the same language-agnostic intermediate model. Output is plain, synchronous, stdlib-only Python (a `urllib`-backed `HttpClient`, no third-party dependencies, no `asyncio`). `--lang typescript|python` replaces the previous TypeScript-only restriction.
+- **`x-openapi-flow export-llm-flows` command** (`adapters/docs/llm-adapter.js`) and matching `export_llm_flows` MCP tool: exports a machine-oriented flow contract intended for a coding agent implementing an integration, not for human reading. Grouped by resource: `initial_states`, `terminal_states`, `entry_points` (operations with no prerequisites), and per operation its `method`/`path`/`path_params` plus every authored transition field verbatim — `decision_rule`, `evidence_refs`, `prerequisite_field_refs`, `propagated_field_refs`, `failure_paths`, `compensation_operation_id`, `async_contract`, `transition_priority` — none of which survive into `export-doc-flows`'s JSON model. Defaults to a compact `yaml` format (also supports `json`); intentionally omits request/response schemas already covered by the base OpenAPI file.
+
 ## 1.7.4 - 2026-05-02
 
 ### Added

@@ -117,6 +117,7 @@ Turn your OpenAPI spec into a single source of truth for API behavior:
 - Build [SDKs](#sdk-generation) that understand and respect API workflows
 - Export [Postman](#postman-demo) and [Insomnia](#insomnia-demo) collections organized by lifecycle
 - Create [AI-ready API contracts](https://github.com/tiago-marques/x-openapi-flow/blob/main/docs/wiki/engineering/AI-Sidecar-Authoring.md) for agentic integrations
+- Export a dense, non-prose [flow contract for coding agents](#cli-commands) (`export-llm-flows`) — or call it directly as an MCP tool — so an agent like Claude Code knows the exact call order, decision rules, and field refs to implement an integration, without re-deriving them from human docs
 
 ## Quick Start (without OpenAPI file)
 
@@ -247,16 +248,17 @@ CAPTURED --> REFUNDED
 <a id="sdk-generation"></a>
 ## Generate Flow-Aware SDKs
 
-Create a TypeScript SDK that **respects your API’s lifecycle and transition rules**, following best practices seen in leading companies like **Stripe** and **Adyen**:
+Create a TypeScript or Python SDK that **respects your API’s lifecycle and transition rules**, following best practices seen in leading companies like **Stripe** and **Adyen**:
 
 - **Orchestrator by model**: each resource exposes methods that enforce valid transitions
 - **Chainable API calls**: perform sequences naturally and safely
 
 ```bash
 npx x-openapi-flow generate-sdk openapi.flow.yaml --lang typescript --output ./sdk
+npx x-openapi-flow generate-sdk openapi.flow.yaml --lang python --output ./sdk
 ```
 
-Example usage:
+Example usage (TypeScript):
 
 ```ts
 const payment = await sdk.payments.create({ amount: 1000 });
@@ -264,9 +266,21 @@ await payment.authorize();
 await payment.capture();
 ```
 
+Example usage (Python — zero-dependency, stdlib `urllib`-backed client, generated under `./sdk/src`):
+
+```python
+from src import FlowApiClient
+from src.http_client import UrllibHttpClient
+
+client = FlowApiClient(UrllibHttpClient("https://api.example.com"))
+payment = client.payment.create({"body": {"amount": 1000}})
+payment = payment.authorize()
+payment = payment.capture()
+```
+
 > This SDK guides developers through valid transition paths, following patterns used by market leaders to ensure safe and intuitive integrations.
 
-## Runtime Enforcement (Express + Fastify)
+## Runtime Enforcement (Express + Fastify + Hono)
 
 CI validation is important, but production safety needs request-time enforcement.
 
@@ -283,6 +297,7 @@ Install and use directly in your API server:
 const {
   createExpressFlowGuard,
   createFastifyFlowGuard,
+  createHonoFlowGuard,
 } = require("x-openapi-flow/lib/runtime-guard");
 ```
 
@@ -327,6 +342,28 @@ fastify.addHook(
 );
 ```
 
+Hono example:
+
+```js
+const { Hono } = require("hono");
+const { createHonoFlowGuard } = require("x-openapi-flow/lib/runtime-guard");
+const openapi = require("./openapi.flow.json");
+
+const app = new Hono();
+
+app.use(
+  "*",
+  createHonoFlowGuard({
+    openapi,
+    async getCurrentState({ resourceId }) {
+      if (!resourceId) return null;
+      return paymentStore.getState(resourceId);
+    },
+    resolveResourceId: ({ params }) => params.id || null,
+  })
+);
+```
+
 Error payload for blocked transition:
 
 ```json
@@ -346,7 +383,7 @@ More details: [Runtime Guard](https://github.com/tiago-marques/x-openapi-flow/bl
 
 ### Built-in Persistence Adapters
 
-No need to write your own `getCurrentState` from scratch. x-openapi-flow ships four ready-made adapters:
+No need to write your own `getCurrentState` from scratch. x-openapi-flow ships five ready-made adapters:
 
 ```js
 const {
@@ -354,6 +391,7 @@ const {
   FileAdapter,     // JSON file on disk — great for demos and local servers
   RedisAdapter,    // ioredis-backed — production-ready, requires: npm install ioredis
   GenericSQLAdapter, // any SQL DB (pg, mysql2, knex…) via query callback
+  MongoAdapter,    // MongoDB Collection-backed, requires: npm install mongodb
 } = require("x-openapi-flow/lib/runtime-guard");
 
 // in-memory (testing / local)
@@ -383,6 +421,17 @@ const sqlStore = new GenericSQLAdapter({
 });
 await sqlStore.ensureTable(); // CREATE TABLE IF NOT EXISTS xflow_state (…)
 app.use(createExpressFlowGuard({ openapi, ...sqlStore.forGuard() }));
+```
+
+**MongoAdapter** example with the official `mongodb` driver:
+
+```js
+const { MongoClient } = require("mongodb");
+const client = await new MongoClient(process.env.MONGO_URL).connect();
+const mongoStore = new MongoAdapter({
+  collection: client.db("orders").collection("xflow_state"),
+});
+app.use(createExpressFlowGuard({ openapi, ...mongoStore.forGuard() }));
 ```
 
 All adapters implement `getCurrentState`, `setState`, `deleteState` and `forGuard()` — a convenience method that returns the exact shape expected by the guard options.
@@ -515,10 +564,10 @@ See how **x-openapi-flow extends OpenAPI** to make your API workflows explicit, 
 | --- | --- | --- | --- |
 | **Primary focus** | Resource lifecycle states & runtime enforcement | Multi-step API workflows (orchestration scripts) | Event-driven / async messaging APIs |
 | **Lifecycle states** | ✅ Explicit states per resource | ❌ No state model | ❌ No state model |
-| **Runtime enforcement** | ✅ Express/Fastify middleware (409 on invalid transitions) | ❌ Spec-only, no runtime guard | ❌ Spec-only |
-| **SDK generation** | ✅ TypeScript, Kotlin, Python, Go | ❌ No codegen | Limited |
+| **Runtime enforcement** | ✅ Express/Fastify/Hono middleware (409 on invalid transitions) | ❌ Spec-only, no runtime guard | ❌ Spec-only |
+| **SDK generation** | ✅ TypeScript, Python | ❌ No codegen | Limited |
 | **Postman / Insomnia export** | ✅ Built-in adapters | ❌ No | ❌ No |
-| **AI agent support** | ✅ MCP sidecar + structured sidecar contract | ❌ No | ❌ No |
+| **AI agent support** | ✅ MCP sidecar + machine-oriented flow contract (`export-llm-flows`) | ❌ No | ❌ No |
 | **Breaking change detection** | ✅ `diff --breaking-only --fail-on-breaking` | ❌ No | ❌ No |
 | **CI validation** | ✅ CLI + GitHub Action | ❌ No official CLI | Limited |
 | **OpenAPI compatibility** | ✅ Sidecar extends existing specs | Separate Arazzo spec | Separate AsyncAPI spec |
@@ -626,6 +675,9 @@ npx x-openapi-flow diff [openapi-file] [--format pretty|json]
 
 # detect breaking flow changes (use in CI to fail PRs)
 npx x-openapi-flow diff [openapi-file] --breaking-only --fail-on-breaking
+
+# generate a Markdown migration guide for breaking flow changes
+npx x-openapi-flow migrate [openapi-file] [--flows path] [--format markdown|json] [--out path]
 ```
 
 ### Visualization & Documentation
@@ -637,15 +689,18 @@ npx x-openapi-flow graph [openapi-file] [--format mermaid|json]
 # generate Redoc docs
 npx x-openapi-flow generate-redoc [openapi-file] [--output path]   
 
-# export flows
+# export human-readable flow docs (Mermaid diagrams + prose)
 npx x-openapi-flow export-doc-flows [openapi-file] [--output path] [--format markdown|json]  
+
+# export a machine-oriented flow contract for coding agents (not for humans)
+npx x-openapi-flow export-llm-flows [openapi-file] [--output path] [--format yaml|json]
 ```
 
 ### SDK Generation
 
 ```bash
-# generate flow-aware SDK
-npx x-openapi-flow generate-sdk [openapi-file] --lang typescript [--output path] 
+# generate flow-aware SDK (typescript or python)
+npx x-openapi-flow generate-sdk [openapi-file] --lang typescript|python [--output path] 
 ```
 
 ### Test Generation

@@ -516,6 +516,122 @@ test("generate-sdk creates collection layer and lifecycle helper methods", () =>
   }
 });
 
+test("generate-sdk python creates flow-aware resource modules", () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "x-openapi-flow-generate-sdk-py-"));
+  const outputDir = path.join(tempDir, "sdk");
+
+  try {
+    const result = runCli([
+      "generate-sdk",
+      "examples/order-api.yaml",
+      "--lang",
+      "python",
+      "--output",
+      outputDir,
+    ]);
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /SDK language: python/);
+    assert.match(result.stdout, /Resources generated:/);
+
+    const orderResourcePath = path.join(outputDir, "src", "resources", "order.py");
+    const initPath = path.join(outputDir, "src", "__init__.py");
+    const httpClientPath = path.join(outputDir, "src", "http_client.py");
+    const helpersPath = path.join(outputDir, "src", "flow_helpers.py");
+    const modelPath = path.join(outputDir, "flow-model.json");
+
+    assert.equal(fs.existsSync(orderResourcePath), true);
+    assert.equal(fs.existsSync(initPath), true);
+    assert.equal(fs.existsSync(httpClientPath), true);
+    assert.equal(fs.existsSync(helpersPath), true);
+    assert.equal(fs.existsSync(modelPath), true);
+
+    const orderResource = fs.readFileSync(orderResourcePath, "utf8");
+    assert.match(orderResource, /class OrderResource:/);
+    assert.match(orderResource, /class OrderCreated\(OrderResourceInstance\):/);
+    assert.match(orderResource, /def confirm\(self, params: Optional\[Dict\[str, Any\]\] = None\) -> "OrderConfirmed":/);
+    assert.match(orderResource, /def cancel\(self, params: Optional\[Dict\[str, Any\]\] = None\) -> "OrderCancelled":/);
+    assert.doesNotMatch(orderResource, /class OrderCreated\(OrderResourceInstance\):\s*\n\s*def ship\(/);
+
+    const helpers = fs.readFileSync(helpersPath, "utf8");
+    assert.match(helpers, /def run_flow/);
+    assert.match(helpers, /def ensure_prerequisites/);
+
+    const init = fs.readFileSync(initPath, "utf8");
+    assert.match(init, /class FlowApiClient:/);
+    assert.match(init, /from \.resources\.order import OrderResource/);
+
+    const model = JSON.parse(fs.readFileSync(modelPath, "utf8"));
+    assert.equal(Array.isArray(model.resources), true);
+    assert.equal(model.resources.length > 0, true);
+
+    // Every generated .py file must be syntactically valid Python.
+    for (const pyFile of [orderResourcePath, initPath, httpClientPath, helpersPath]) {
+      const compileResult = spawnSync("python3", ["-m", "py_compile", pyFile], { encoding: "utf8" });
+      assert.equal(compileResult.status, 0, `py_compile failed for ${pyFile}:\n${compileResult.stderr}`);
+    }
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("generate-sdk python creates collection layer and lifecycle helper methods", () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "x-openapi-flow-generate-sdk-py-collection-"));
+  const openapiPath = path.join(tempDir, "openapi.yaml");
+  const outputDir = path.join(tempDir, "sdk");
+
+  try {
+    fs.writeFileSync(
+      openapiPath,
+      `openapi: "3.0.3"\ninfo:\n  title: Payments API\n  version: "1.0.0"\npaths:\n  /payments:\n    get:\n      operationId: listPayments\n      responses:\n        "200":\n          description: ok\n    post:\n      operationId: createPayment\n      x-openapi-flow:\n        version: "1.0"\n        id: create-payment\n        current_state: AUTHORIZED\n        transitions:\n          - target_state: CAPTURED\n            trigger_type: synchronous\n            next_operation_id: capturePayment\n      responses:\n        "201":\n          description: ok\n  /payments/{id}:\n    get:\n      operationId: retrievePayment\n      responses:\n        "200":\n          description: ok\n  /payments/{id}/capture:\n    post:\n      operationId: capturePayment\n      x-openapi-flow:\n        version: "1.0"\n        id: capture-payment\n        current_state: CAPTURED\n      responses:\n        "200":\n          description: ok\n`,
+      "utf8"
+    );
+
+    const result = runCli([
+      "generate-sdk",
+      openapiPath,
+      "--lang",
+      "python",
+      "--output",
+      outputDir,
+    ]);
+
+    assert.equal(result.status, 0, result.stderr);
+
+    const paymentResourcePath = path.join(outputDir, "src", "resources", "payment.py");
+    assert.equal(fs.existsSync(paymentResourcePath), true);
+
+    const paymentResource = fs.readFileSync(paymentResourcePath, "utf8");
+    assert.match(paymentResource, /def create\(self, params: Optional\[Dict\[str, Any\]\] = None\) -> "PaymentAuthorized":/);
+    assert.match(paymentResource, /def retrieve\(self, id: str, params: Optional\[Dict\[str, Any\]\] = None\) -> "PaymentResourceInstance":/);
+    assert.match(paymentResource, /def list\(self, params: Optional\[Dict\[str, Any\]\] = None\) -> "Any":/);
+    assert.match(
+      paymentResource,
+      /def capture\(self, id: str, params: Optional\[Dict\[str, Any\]\] = None, options: Optional\[Dict\[str, Any\]\] = None\) -> "PaymentCaptured":/
+    );
+    assert.match(paymentResource, /def _execute_transition\(self, operation_id: str, params: Dict\[str, Any\], completed_operations: Set\[str\]\)/);
+    assert.match(paymentResource, /class PaymentAuthorized\(PaymentResourceInstance\):[\s\S]*def capture\(self, params: Optional\[Dict\[str, Any\]\] = None\) -> "PaymentCaptured":/);
+
+    const compileResult = spawnSync("python3", ["-m", "py_compile", paymentResourcePath], { encoding: "utf8" });
+    assert.equal(compileResult.status, 0, `py_compile failed:\n${compileResult.stderr}`);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("generate-sdk rejects an unsupported --lang value", () => {
+  const result = runCli([
+    "generate-sdk",
+    "examples/order-api.yaml",
+    "--lang",
+    "rust",
+  ]);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Unsupported --lang 'rust'/);
+  assert.match(result.stderr, /typescript, python/);
+});
+
 test("export-doc-flows generates markdown lifecycle page", () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "x-openapi-flow-doc-flows-"));
   const outputPath = path.join(tempDir, "api-flows.md");
@@ -541,6 +657,118 @@ test("export-doc-flows generates markdown lifecycle page", () => {
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
+});
+
+test("export-doc-flows markdown includes decision_rule, async_contract and failure_paths per transition", () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "x-openapi-flow-doc-flows-rich-"));
+  const outputPath = path.join(tempDir, "api-flows.md");
+
+  try {
+    const result = runCli([
+      "export-doc-flows",
+      "examples/ai-clarity-order-api.yaml",
+      "--output",
+      outputPath,
+    ]);
+
+    assert.equal(result.status, 0, result.stderr);
+
+    const content = fs.readFileSync(outputPath, "utf8");
+    assert.match(content, /- Transitions:/);
+    assert.match(content, /decision: payOrder:response\.200\.body\.payment_status/);
+    assert.match(content, /evidence: payOrder:response\.200\.body\.payment_status/);
+    assert.match(content, /propagates: createOrder:response\.201\.body\.order_id/);
+    assert.match(content, /timeout: 120000ms/);
+    assert.match(content, /compensation: cancelOrder/);
+    assert.match(content, /on failure -> PAYMENT_FAILED \(next: getOrder\)/);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("export-llm-flows generates a yaml flow contract with entry points and rich transition fields", () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "x-openapi-flow-llm-flows-"));
+  const outputPath = path.join(tempDir, "api-flows.llm.yaml");
+
+  try {
+    const result = runCli([
+      "export-llm-flows",
+      "examples/ai-clarity-order-api.yaml",
+      "--output",
+      outputPath,
+    ]);
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Format: yaml/);
+    assert.match(result.stdout, /Entry points: 1/);
+    assert.equal(fs.existsSync(outputPath), true);
+
+    const content = fs.readFileSync(outputPath, "utf8");
+    assert.match(content, /generator: x-openapi-flow/);
+    assert.match(content, /entry_points:/);
+    assert.match(content, /- createOrder/);
+    assert.match(content, /decision_rule: payOrder:response\.200\.body\.payment_status/);
+    assert.match(content, /evidence_refs:/);
+    assert.match(content, /propagated_field_refs:/);
+    assert.match(content, /failure_paths:/);
+    assert.match(content, /compensation_operation_id: cancelOrder/);
+    assert.match(content, /async_contract:/);
+    // Not meant to be prose/human documentation.
+    assert.doesNotMatch(content, /```mermaid/);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("export-llm-flows --format json outputs the same contract as structured data", () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "x-openapi-flow-llm-flows-json-"));
+  const outputPath = path.join(tempDir, "api-flows.llm.json");
+
+  try {
+    const result = runCli([
+      "export-llm-flows",
+      "examples/order-api.yaml",
+      "--format",
+      "json",
+      "--output",
+      outputPath,
+    ]);
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Format: json/);
+
+    const document = JSON.parse(fs.readFileSync(outputPath, "utf8"));
+    assert.equal(document.generator, "x-openapi-flow");
+    assert.deepEqual(document.entry_points, ["createOrder"]);
+    assert.ok(document.resources.orders);
+    assert.equal(document.resources.orders.operations.createOrder.method, "POST");
+    assert.equal(document.resources.orders.operations.confirmOrder.path, "/orders/{id}/confirm");
+    assert.deepEqual(document.resources.orders.operations.confirmOrder.path_params, ["id"]);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("export-llm-flows defaults to api-flows.llm.yaml in the current directory", () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "x-openapi-flow-llm-flows-default-"));
+
+  try {
+    const openapiPath = path.join(FLOW_SPEC_ROOT, "examples", "order-api.yaml");
+    const result = runCli(["export-llm-flows", openapiPath], { cwd: tempDir });
+
+    assert.equal(result.status, 0, result.stderr);
+    const defaultOutputPath = path.join(tempDir, "api-flows.llm.yaml");
+    assert.equal(fs.existsSync(defaultOutputPath), true);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("export-llm-flows rejects an invalid --format value", () => {
+  const result = runCli(["export-llm-flows", "examples/order-api.yaml", "--format", "xml"]);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Invalid --format 'xml'/);
 });
 
 test("generate-postman creates flow-oriented collection", () => {
@@ -647,6 +875,40 @@ test("generate-redoc creates package with plugin and lifecycle model", () => {
     const model = JSON.parse(fs.readFileSync(modelPath, "utf8"));
     assert.equal(Array.isArray(model.resources), true);
     assert.equal(model.resources.length > 0, true);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("generate-redoc embeds decision_rule, async_contract and failure_paths in the lifecycle model", () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "x-openapi-flow-redoc-rich-"));
+  const outputDir = path.join(tempDir, "redoc-flow");
+
+  try {
+    const result = runCli([
+      "generate-redoc",
+      "examples/ai-clarity-order-api.yaml",
+      "--output",
+      outputDir,
+    ]);
+
+    assert.equal(result.status, 0, result.stderr);
+
+    const modelPath = path.join(outputDir, "flow-model.json");
+    const model = JSON.parse(fs.readFileSync(modelPath, "utf8"));
+    const createOrder = model.resources[0].operations.find((operation) => operation.operationId === "createOrder");
+    const transition = createOrder.nextOperations.find((next) => next.nextOperationId === "getOrder");
+
+    assert.match(transition.decisionRule, /payOrder:response\.200\.body\.payment_status/);
+    assert.deepEqual(transition.evidenceRefs, ["payOrder:response.200.body.payment_status"]);
+    assert.deepEqual(transition.propagatedFieldRefs, ["createOrder:response.201.body.order_id"]);
+    assert.equal(transition.asyncContract.timeout_ms, 120000);
+    assert.equal(transition.compensationOperationId, "cancelOrder");
+    assert.equal(transition.failurePaths[0].target_state, "PAYMENT_FAILED");
+
+    const index = fs.readFileSync(path.join(outputDir, "index.html"), "utf8");
+    assert.match(index, /"decisionRule":/);
+    assert.match(index, /"asyncContract":/);
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
@@ -1777,6 +2039,126 @@ test("diff pretty includes changed field-level details", () => {
   }
 });
 
+test("migrate reports no breaking changes when nothing changed", () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "x-openapi-flow-migrate-none-"));
+  const openapiPath = path.join(tempDir, "openapi.yaml");
+
+  try {
+    fs.writeFileSync(
+      openapiPath,
+      `openapi: "3.0.3"\ninfo:\n  title: Migrate API\n  version: "1.0.0"\npaths:\n  /items:\n    get:\n      operationId: listItems\n      responses:\n        "200":\n          description: ok\n`,
+      "utf8"
+    );
+
+    const result = runCli(["migrate", openapiPath]);
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /# Migration Guide/);
+    assert.match(result.stdout, /No breaking flow changes detected\. No migration steps required\./);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("migrate markdown reports a removed operation flow", () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "x-openapi-flow-migrate-removed-"));
+  const openapiPath = path.join(tempDir, "openapi.yaml");
+  const sidecarPath = path.join(tempDir, "openapi.x.yaml");
+
+  try {
+    fs.writeFileSync(
+      openapiPath,
+      `openapi: "3.0.3"\ninfo:\n  title: Migrate API\n  version: "2.0.0"\npaths:\n  /orders/{id}:\n    get:\n      operationId: getOrder\n      parameters:\n        - name: id\n          in: path\n          required: true\n          schema:\n            type: string\n      responses:\n        "200":\n          description: ok\n`,
+      "utf8"
+    );
+
+    fs.writeFileSync(
+      sidecarPath,
+      `version: '1.0'\noperations:\n  - operationId: createOrder\n    x-openapi-flow:\n      version: '1.0'\n      id: create-order-flow\n      current_state: CREATED\n      transitions:\n        - target_state: PAID\n          trigger_type: synchronous\n          next_operation_id: payOrder\n`,
+      "utf8"
+    );
+
+    const result = runCli(["migrate", openapiPath]);
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /## Removed operation flows/);
+    assert.match(result.stdout, /\*\*createOrder\*\* — Operation 'createOrder' had flow metadata but is no longer tracked\./);
+    assert.match(result.stdout, /## Suggested actions/);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("migrate --format json outputs breaking changes as structured data", () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "x-openapi-flow-migrate-json-"));
+  const openapiPath = path.join(tempDir, "openapi.yaml");
+  const sidecarPath = path.join(tempDir, "openapi.x.yaml");
+
+  try {
+    fs.writeFileSync(
+      openapiPath,
+      `openapi: "3.0.3"\ninfo:\n  title: Migrate API\n  version: "2.0.0"\npaths:\n  /orders/{id}:\n    get:\n      operationId: getOrder\n      parameters:\n        - name: id\n          in: path\n          required: true\n          schema:\n            type: string\n      responses:\n        "200":\n          description: ok\n`,
+      "utf8"
+    );
+
+    fs.writeFileSync(
+      sidecarPath,
+      `version: '1.0'\noperations:\n  - operationId: createOrder\n    x-openapi-flow:\n      version: '1.0'\n      id: create-order-flow\n      current_state: CREATED\n      transitions: []\n`,
+      "utf8"
+    );
+
+    const result = runCli(["migrate", openapiPath, "--format", "json"]);
+    assert.equal(result.status, 0);
+
+    const payload = JSON.parse(result.stdout);
+    assert.equal(payload.breaking.count, 1);
+    assert.equal(payload.breaking.changes[0].type, "removed_operation_flow");
+    assert.equal(payload.breaking.changes[0].operationId, "createOrder");
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("migrate --out writes the migration guide to a file", () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "x-openapi-flow-migrate-out-"));
+  const openapiPath = path.join(tempDir, "openapi.yaml");
+  const outPath = path.join(tempDir, "MIGRATION.md");
+
+  try {
+    fs.writeFileSync(
+      openapiPath,
+      `openapi: "3.0.3"\ninfo:\n  title: Migrate API\n  version: "1.0.0"\npaths:\n  /items:\n    get:\n      operationId: listItems\n      responses:\n        "200":\n          description: ok\n`,
+      "utf8"
+    );
+
+    const result = runCli(["migrate", openapiPath, "--out", outPath]);
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /Migration guide written to/);
+
+    const written = fs.readFileSync(outPath, "utf8");
+    assert.match(written, /# Migration Guide/);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("migrate rejects an invalid --format value", () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "x-openapi-flow-migrate-bad-format-"));
+  const openapiPath = path.join(tempDir, "openapi.yaml");
+
+  try {
+    fs.writeFileSync(
+      openapiPath,
+      `openapi: "3.0.3"\ninfo:\n  title: Migrate API\n  version: "1.0.0"\npaths:\n  /items:\n    get:\n      operationId: listItems\n      responses:\n        "200":\n          description: ok\n`,
+      "utf8"
+    );
+
+    const result = runCli(["migrate", openapiPath, "--format", "xml"]);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Invalid --format 'xml'/);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
 test("lint pretty reports semantic issues", () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "x-openapi-flow-lint-pretty-"));
   const openapiPath = path.join(tempDir, "openapi.yaml");
@@ -2171,6 +2553,73 @@ test("lint --semantic validates decision_rule, evidence_refs and transition_prio
     assert.equal(payload.summary.violated_rules.includes("decision_rule_clarity"), true);
     assert.equal(payload.summary.violated_rules.includes("evidence_refs_for_decisions"), true);
     assert.equal(payload.summary.violated_rules.includes("transition_priority_determinism"), true);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("lint --semantic flags polling transitions missing async_contract", () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "x-openapi-flow-polling-missing-contract-"));
+  const openapiPath = path.join(tempDir, "openapi.yaml");
+
+  try {
+    fs.writeFileSync(
+      openapiPath,
+      `openapi: "3.0.3"\ninfo:\n  title: Polling Missing Contract API\n  version: "1.0.0"\npaths:\n  /jobs:\n    post:\n      operationId: createJob\n      responses:\n        "201":\n          description: created\n      x-openapi-flow:\n        version: "1.0"\n        id: create-job\n        current_state: PENDING\n        transitions:\n          - target_state: DONE\n            trigger_type: polling\n            next_operation_id: getJob\n  /jobs/{id}:\n    get:\n      operationId: getJob\n      parameters:\n        - name: id\n          in: path\n          required: true\n          schema:\n            type: string\n      responses:\n        "200":\n          description: ok\n      x-openapi-flow:\n        version: "1.0"\n        id: get-job\n        current_state: DONE\n        transitions: []\n`,
+      "utf8"
+    );
+
+    const result = runCli(["lint", openapiPath, "--format", "json", "--semantic"]);
+    assert.equal(result.status, 1);
+
+    const payload = JSON.parse(result.stdout);
+    assert.equal(payload.issues.async_contract_for_polling.length, 1);
+    assert.equal(payload.issues.async_contract_for_polling[0].code, "XFLOW_L310");
+    assert.equal(payload.issues.async_contract_for_polling[0].reason, "missing_async_contract");
+    assert.equal(payload.summary.violated_rules.includes("async_contract_for_polling"), true);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("lint --semantic flags polling transitions with async_contract missing timeout_ms", () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "x-openapi-flow-polling-missing-timeout-"));
+  const openapiPath = path.join(tempDir, "openapi.yaml");
+
+  try {
+    fs.writeFileSync(
+      openapiPath,
+      `openapi: "3.0.3"\ninfo:\n  title: Polling Missing Timeout API\n  version: "1.0.0"\npaths:\n  /jobs:\n    post:\n      operationId: createJob\n      responses:\n        "201":\n          description: created\n      x-openapi-flow:\n        version: "1.0"\n        id: create-job\n        current_state: PENDING\n        transitions:\n          - target_state: DONE\n            trigger_type: polling\n            async_contract:\n              max_retries: 5\n              backoff: exponential\n            next_operation_id: getJob\n  /jobs/{id}:\n    get:\n      operationId: getJob\n      parameters:\n        - name: id\n          in: path\n          required: true\n          schema:\n            type: string\n      responses:\n        "200":\n          description: ok\n      x-openapi-flow:\n        version: "1.0"\n        id: get-job\n        current_state: DONE\n        transitions: []\n`,
+      "utf8"
+    );
+
+    const result = runCli(["lint", openapiPath, "--format", "json", "--semantic"]);
+    assert.equal(result.status, 1);
+
+    const payload = JSON.parse(result.stdout);
+    assert.equal(payload.issues.async_contract_for_polling.length, 1);
+    assert.equal(payload.issues.async_contract_for_polling[0].reason, "missing_timeout_ms");
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("lint --semantic passes for polling transitions with a valid async_contract timeout", () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "x-openapi-flow-polling-valid-contract-"));
+  const openapiPath = path.join(tempDir, "openapi.yaml");
+
+  try {
+    fs.writeFileSync(
+      openapiPath,
+      `openapi: "3.0.3"\ninfo:\n  title: Polling Valid Contract API\n  version: "1.0.0"\npaths:\n  /jobs:\n    post:\n      operationId: createJob\n      responses:\n        "201":\n          description: created\n      x-openapi-flow:\n        version: "1.0"\n        id: create-job\n        current_state: PENDING\n        transitions:\n          - target_state: DONE\n            trigger_type: polling\n            async_contract:\n              timeout_ms: 30000\n              max_retries: 5\n              backoff: exponential\n            next_operation_id: getJob\n  /jobs/{id}:\n    get:\n      operationId: getJob\n      parameters:\n        - name: id\n          in: path\n          required: true\n          schema:\n            type: string\n      responses:\n        "200":\n          description: ok\n      x-openapi-flow:\n        version: "1.0"\n        id: get-job\n        current_state: DONE\n        transitions: []\n`,
+      "utf8"
+    );
+
+    const result = runCli(["lint", openapiPath, "--format", "json", "--semantic"]);
+    assert.equal(result.status, 0, result.stderr);
+
+    const payload = JSON.parse(result.stdout);
+    assert.equal(payload.issues.async_contract_for_polling.length, 0);
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }

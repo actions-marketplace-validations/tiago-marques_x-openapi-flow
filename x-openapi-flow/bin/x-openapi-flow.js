@@ -21,6 +21,7 @@ const { CODES } = require("../lib/error-codes");
 const { generateSdk } = require("../lib/sdk-generator");
 const {
   exportDocFlows,
+  exportLlmFlows,
   generatePostmanCollection,
   generateInsomniaWorkspace,
   generateRedocPackage,
@@ -36,11 +37,13 @@ const KNOWN_COMMANDS = [
   "init",
   "apply",
   "diff",
+  "migrate",
   "lint",
   "analyze",
   "quality-report",
   "generate-sdk",
   "export-doc-flows",
+  "export-llm-flows",
   "generate-postman",
   "generate-insomnia",
   "generate-redoc",
@@ -96,6 +99,14 @@ const COMMAND_SNIPPETS = {
       "x-openapi-flow diff openapi.yaml --fail-on-breaking",
     ],
   },
+  migrate: {
+    usage: "x-openapi-flow migrate [openapi-file] [--flows path] [--format markdown|json] [--out path]",
+    examples: [
+      "x-openapi-flow migrate openapi.yaml",
+      "x-openapi-flow migrate openapi.yaml --out MIGRATION.md",
+      "x-openapi-flow migrate openapi.yaml --format json",
+    ],
+  },
   lint: {
     usage: "x-openapi-flow lint [openapi-file] [--format pretty|json] [--semantic] [--config path]",
     examples: [
@@ -121,15 +132,23 @@ const COMMAND_SNIPPETS = {
     ],
   },
   "generate-sdk": {
-    usage: "x-openapi-flow generate-sdk [openapi-file] --lang typescript [--output path]",
+    usage: "x-openapi-flow generate-sdk [openapi-file] --lang typescript|python [--output path]",
     examples: [
       "x-openapi-flow generate-sdk openapi.yaml --lang typescript --output ./sdk",
+      "x-openapi-flow generate-sdk openapi.yaml --lang python --output ./sdk",
     ],
   },
   "export-doc-flows": {
     usage: "x-openapi-flow export-doc-flows [openapi-file] [--output path] [--format markdown|json]",
     examples: [
       "x-openapi-flow export-doc-flows openapi.yaml --output ./docs/api-flows.md",
+    ],
+  },
+  "export-llm-flows": {
+    usage: "x-openapi-flow export-llm-flows [openapi-file] [--output path] [--format yaml|json]",
+    examples: [
+      "x-openapi-flow export-llm-flows openapi.yaml --output api-flows.llm.yaml",
+      "x-openapi-flow export-llm-flows openapi.yaml --format json --output api-flows.llm.json",
     ],
   },
   "generate-postman": {
@@ -251,6 +270,9 @@ _x_openapi_flow() {
     export-doc-flows)
       _values 'options' --output --format --help
       ;;
+    export-llm-flows)
+      _values 'options' --output --format --help
+      ;;
     generate-postman)
       _values 'options' --output --with-scripts --help
       ;;
@@ -323,6 +345,9 @@ compdef _x_openapi_flow x-openapi-flow
       COMPREPLY=( $(compgen -W "--lang --output --help --verbose" -- "\$cur") )
       ;;
     export-doc-flows)
+      COMPREPLY=( $(compgen -W "--output --format --help --verbose" -- "\$cur") )
+      ;;
+    export-llm-flows)
       COMPREPLY=( $(compgen -W "--output --format --help --verbose" -- "\$cur") )
       ;;
     generate-postman)
@@ -480,11 +505,13 @@ Usage:
   x-openapi-flow init [openapi-file] [--flows path] [--force] [--dry-run] [--suggest-transitions] [--confidence-threshold 0..1]
   x-openapi-flow apply [openapi-file] [--flows path] [--out path] [--in-place]
   x-openapi-flow diff [openapi-file] [--flows path] [--format pretty|json] [--breaking-only] [--fail-on-breaking]
+  x-openapi-flow migrate [openapi-file] [--flows path] [--format markdown|json] [--out path]
   x-openapi-flow lint [openapi-file] [--format pretty|json] [--semantic] [--config path]
   x-openapi-flow analyze [openapi-file] [--format pretty|json] [--out path] [--merge] [--flows path] [--confidence-threshold 0..1]
   x-openapi-flow quality-report <openapi-file> [--profile core|relaxed|strict] [--semantic] [--output path]
-  x-openapi-flow generate-sdk [openapi-file] --lang typescript [--output path]
+  x-openapi-flow generate-sdk [openapi-file] --lang typescript|python [--output path]
   x-openapi-flow export-doc-flows [openapi-file] [--output path] [--format markdown|json]
+  x-openapi-flow export-llm-flows [openapi-file] [--output path] [--format yaml|json]
   x-openapi-flow generate-postman [openapi-file] [--output path] [--with-scripts]
   x-openapi-flow generate-insomnia [openapi-file] [--output path]
   x-openapi-flow generate-redoc [openapi-file] [--output path]
@@ -528,7 +555,9 @@ Examples:
   x-openapi-flow analyze openapi.yaml --merge --flows openapi.x.yaml
   x-openapi-flow analyze openapi.yaml --format json --confidence-threshold 0.75
   x-openapi-flow generate-sdk openapi.yaml --lang typescript --output ./sdk
+  x-openapi-flow generate-sdk openapi.yaml --lang python --output ./sdk
   x-openapi-flow export-doc-flows openapi.yaml --output ./docs/api-flows.md
+  x-openapi-flow export-llm-flows openapi.yaml --output api-flows.llm.yaml
   x-openapi-flow generate-postman openapi.yaml --output ./x-openapi-flow.postman_collection.json --with-scripts
   x-openapi-flow generate-insomnia openapi.yaml --output ./x-openapi-flow.insomnia.json
   x-openapi-flow generate-redoc openapi.yaml --output ./redoc-flow
@@ -1069,6 +1098,54 @@ function parseDiffArgs(args) {
   };
 }
 
+function parseMigrateArgs(args) {
+  const unknown = findUnknownOptions(args, ["--flows", "--format", "--out"], []);
+  if (unknown) {
+    return { error: `Unknown option: ${unknown}` };
+  }
+
+  const flowsOpt = getOptionValue(args, "--flows");
+  if (flowsOpt.error) {
+    return { error: flowsOpt.error };
+  }
+
+  const formatOpt = getOptionValue(args, "--format");
+  if (formatOpt.error) {
+    return { error: `${formatOpt.error} Use 'markdown' or 'json'.` };
+  }
+
+  const format = formatOpt.found ? formatOpt.value : "markdown";
+  if (!["markdown", "json"].includes(format)) {
+    return { error: `Invalid --format '${format}'. Use 'markdown' or 'json'.` };
+  }
+
+  const outOpt = getOptionValue(args, "--out");
+  if (outOpt.error) {
+    return { error: outOpt.error };
+  }
+
+  const positional = args.filter((token, index) => {
+    if (token === "--flows" || token === "--format" || token === "--out") {
+      return false;
+    }
+    if (index > 0 && ["--flows", "--format", "--out"].includes(args[index - 1])) {
+      return false;
+    }
+    return !token.startsWith("--");
+  });
+
+  if (positional.length > 1) {
+    return { error: `Unexpected argument: ${positional[1]}` };
+  }
+
+  return {
+    openApiFile: positional[0] ? path.resolve(positional[0]) : undefined,
+    flowsPath: flowsOpt.found ? path.resolve(flowsOpt.value) : undefined,
+    format,
+    outPath: outOpt.found ? path.resolve(outOpt.value) : undefined,
+  };
+}
+
 function parseLintArgs(args) {
   const unknown = findUnknownOptions(args, ["--format", "--config"], ["--semantic"]);
   if (unknown) {
@@ -1336,7 +1413,7 @@ function parseGenerateSdkArgs(args) {
 
   const langOpt = getOptionValue(args, "--lang");
   if (langOpt.error) {
-    return { error: `${langOpt.error} Use 'typescript'.` };
+    return { error: `${langOpt.error} Use 'typescript' or 'python'.` };
   }
 
   const outputOpt = getOptionValue(args, "--output");
@@ -1345,12 +1422,12 @@ function parseGenerateSdkArgs(args) {
   }
 
   if (!langOpt.found) {
-    return { error: "Missing --lang option. Usage: x-openapi-flow generate-sdk [openapi-file] --lang typescript [--output path]" };
+    return { error: "Missing --lang option. Usage: x-openapi-flow generate-sdk [openapi-file] --lang typescript|python [--output path]" };
   }
 
   const language = langOpt.value;
-  if (language !== "typescript") {
-    return { error: `Unsupported --lang '${language}'. MVP currently supports only 'typescript'.` };
+  if (language !== "typescript" && language !== "python") {
+    return { error: `Unsupported --lang '${language}'. Supported languages: typescript, python.` };
   }
 
   const positional = args.filter((token, index) => {
@@ -1408,6 +1485,44 @@ function parseExportDocFlowsArgs(args) {
   return {
     openApiFile: positional[0] ? path.resolve(positional[0]) : undefined,
     outputPath: outputOpt.found ? path.resolve(outputOpt.value) : path.resolve(process.cwd(), "api-flows.md"),
+    format,
+  };
+}
+
+function parseExportLlmFlowsArgs(args) {
+  const unknown = findUnknownOptions(args, ["--output", "--format"], []);
+  if (unknown) {
+    return { error: `Unknown option: ${unknown}` };
+  }
+
+  const outputOpt = getOptionValue(args, "--output");
+  if (outputOpt.error) {
+    return { error: outputOpt.error };
+  }
+
+  const formatOpt = getOptionValue(args, "--format");
+  if (formatOpt.error) {
+    return { error: `${formatOpt.error} Use 'yaml' or 'json'.` };
+  }
+
+  const format = formatOpt.found ? formatOpt.value : "yaml";
+  if (!["yaml", "json"].includes(format)) {
+    return { error: `Invalid --format '${format}'. Use 'yaml' or 'json'.` };
+  }
+
+  const positional = args.filter((token, index) => {
+    if (token === "--output" || token === "--format") return false;
+    if (index > 0 && (args[index - 1] === "--output" || args[index - 1] === "--format")) return false;
+    return !token.startsWith("--");
+  });
+
+  if (positional.length > 1) {
+    return { error: `Unexpected argument: ${positional[1]}` };
+  }
+
+  return {
+    openApiFile: positional[0] ? path.resolve(positional[0]) : undefined,
+    outputPath: outputOpt.found ? path.resolve(outputOpt.value) : undefined,
     format,
   };
 }
@@ -1610,6 +1725,11 @@ function parseArgs(argv) {
     return withVerbose(parsed.error ? parsed : { command, ...parsed });
   }
 
+  if (command === "migrate") {
+    const parsed = parseMigrateArgs(commandArgs);
+    return withVerbose(parsed.error ? parsed : { command, ...parsed });
+  }
+
   if (command === "lint") {
     const parsed = parseLintArgs(commandArgs);
     return withVerbose(parsed.error ? parsed : { command, ...parsed });
@@ -1632,6 +1752,11 @@ function parseArgs(argv) {
 
   if (command === "export-doc-flows") {
     const parsed = parseExportDocFlowsArgs(commandArgs);
+    return withVerbose(parsed.error ? parsed : { command, ...parsed });
+  }
+
+  if (command === "export-llm-flows") {
+    const parsed = parseExportLlmFlowsArgs(commandArgs);
     return withVerbose(parsed.error ? parsed : { command, ...parsed });
   }
 
@@ -3008,6 +3133,124 @@ function runDiff(parsed) {
   return 0;
 }
 
+const MIGRATE_SECTION_TITLES = {
+  removed_operation_flow: "Removed operation flows",
+  changed_current_state: "Changed current_state",
+  removed_transition: "Removed transitions",
+};
+
+function buildMigrationMarkdown(breakingChanges, meta) {
+  const lines = [];
+  lines.push("# Migration Guide");
+  lines.push("");
+  lines.push(`OpenAPI source: ${meta.openApiFile}`);
+  lines.push(`Flows sidecar: ${meta.flowsPath}`);
+  lines.push("");
+
+  if (breakingChanges.length === 0) {
+    lines.push("No breaking flow changes detected. No migration steps required.");
+    return `${lines.join("\n")}\n`;
+  }
+
+  lines.push("## Summary");
+  lines.push("");
+  lines.push(`${breakingChanges.length} breaking flow change(s) detected. Review each item below before releasing this API version.`);
+  lines.push("");
+
+  const byType = new Map();
+  for (const change of breakingChanges) {
+    if (!byType.has(change.type)) {
+      byType.set(change.type, []);
+    }
+    byType.get(change.type).push(change);
+  }
+
+  for (const [type, changes] of byType.entries()) {
+    lines.push(`## ${MIGRATE_SECTION_TITLES[type] || type}`);
+    lines.push("");
+    for (const change of changes) {
+      lines.push(`- **${change.operationId}** — ${change.description}`);
+    }
+    lines.push("");
+  }
+
+  lines.push("## Suggested actions");
+  lines.push("");
+  lines.push("- Bump your API's version to signal a breaking lifecycle change to consumers.");
+  lines.push("- Regenerate any SDKs (`x-openapi-flow generate-sdk`) and docs/collections against the updated flows sidecar.");
+  lines.push("- Notify consumers relying on the removed/changed transitions above before deploying.");
+
+  return `${lines.join("\n")}\n`;
+}
+
+function runMigrate(parsed) {
+  const targetOpenApiFile = parsed.openApiFile || findOpenApiFile(process.cwd());
+
+  if (!targetOpenApiFile) {
+    console.error("ERROR: Could not find an existing OpenAPI file in this repository.");
+    console.error("Expected one of: openapi.yaml|yml|json, swagger.yaml|yml|json");
+    return 1;
+  }
+
+  const flowsPath = resolveFlowsPath(targetOpenApiFile, parsed.flowsPath);
+
+  let api;
+  let existingFlows;
+  try {
+    api = loadApi(targetOpenApiFile);
+  } catch (err) {
+    console.error(`ERROR: Could not parse OpenAPI file — ${err.message}`);
+    return 1;
+  }
+
+  try {
+    existingFlows = readFlowsFile(flowsPath);
+  } catch (err) {
+    console.error(`ERROR: Could not parse flows file — ${err.message}`);
+    return 1;
+  }
+
+  const mergedFlows = mergeFlowsWithOpenApi(api, existingFlows);
+  const breakingChanges = detectBreakingFlowChanges(existingFlows, mergedFlows);
+
+  if (parsed.format === "json") {
+    const output = JSON.stringify(
+      {
+        openApiFile: targetOpenApiFile,
+        flowsPath,
+        breaking: {
+          count: breakingChanges.length,
+          changes: breakingChanges,
+        },
+      },
+      null,
+      2
+    );
+
+    if (parsed.outPath) {
+      fs.writeFileSync(parsed.outPath, `${output}\n`, "utf8");
+      console.log(`Migration data written to ${parsed.outPath}`);
+    } else {
+      console.log(output);
+    }
+    return 0;
+  }
+
+  const markdown = buildMigrationMarkdown(breakingChanges, {
+    openApiFile: targetOpenApiFile,
+    flowsPath,
+  });
+
+  if (parsed.outPath) {
+    fs.writeFileSync(parsed.outPath, markdown, "utf8");
+    console.log(`Migration guide written to ${parsed.outPath}`);
+  } else {
+    process.stdout.write(markdown);
+  }
+
+  return 0;
+}
+
 function runDoctor(parsed) {
   const config = loadConfig(parsed.configPath);
   let hasErrors = false;
@@ -3093,6 +3336,7 @@ function buildLintFailureSummary(result) {
     ["decision rule clarity", result.issues.decision_rule_clarity.length],
     ["evidence refs for decisions", result.issues.evidence_refs_for_decisions.length],
     ["transition priority determinism", result.issues.transition_priority_determinism.length],
+    ["async contract for polling", result.issues.async_contract_for_polling.length],
   ];
   return buckets.filter(([, count]) => count > 0).map(([label, count]) => `${label}: ${count}`);
 }
@@ -3133,6 +3377,9 @@ function buildLintRemediationHints(result, context) {
   }
   if (result.issues.transition_priority_determinism.length > 0) {
     hints.push("Assign deterministic transition_priority values to branching transitions.");
+  }
+  if (result.issues.async_contract_for_polling.length > 0) {
+    hints.push("Add async_contract.timeout_ms (and optionally max_retries/backoff) to polling transitions.");
   }
   hints.push('Use "x-openapi-flow graph <file>" to visualize the state machine and trace state paths.');
   return hints;
@@ -3182,6 +3429,7 @@ function runLint(parsed, configData = {}) {
     decision_rule_clarity: semanticEnabled && lintConfig.decision_rule_clarity !== false,
     evidence_refs_for_decisions: semanticEnabled && lintConfig.evidence_refs_for_decisions !== false,
     transition_priority_determinism: semanticEnabled && lintConfig.transition_priority_determinism !== false,
+    async_contract_for_polling: semanticEnabled && lintConfig.async_contract_for_polling !== false,
   };
 
   const operationsById = collectOperationIds(api);
@@ -3197,6 +3445,7 @@ function runLint(parsed, configData = {}) {
       decision_rule_clarity: [],
       evidence_refs_for_decisions: [],
       transition_priority_determinism: [],
+      async_contract_for_polling: [],
     };
 
   const nextOperationIssues = invalidOperationReferences
@@ -3247,6 +3496,12 @@ function runLint(parsed, configData = {}) {
         ...entry,
       }))
       : [],
+    async_contract_for_polling: ruleConfig.async_contract_for_polling
+      ? transitionDeterminismIssues.async_contract_for_polling.map((entry) => ({
+        code: CODES.LINT_ASYNC_CONTRACT_FOR_POLLING.code,
+        ...entry,
+      }))
+      : [],
   };
 
   const errorCount =
@@ -3258,7 +3513,8 @@ function runLint(parsed, configData = {}) {
     issues.semantic_consistency.length +
     issues.decision_rule_clarity.length +
     issues.evidence_refs_for_decisions.length +
-    issues.transition_priority_determinism.length;
+    issues.transition_priority_determinism.length +
+    issues.async_contract_for_polling.length;
 
   const result = {
     ok: errorCount === 0,
@@ -3278,6 +3534,7 @@ function runLint(parsed, configData = {}) {
         decision_rule_clarity: issues.decision_rule_clarity.length,
         evidence_refs_for_decisions: issues.evidence_refs_for_decisions.length,
         transition_priority_determinism: issues.transition_priority_determinism.length,
+        async_contract_for_polling: issues.async_contract_for_polling.length,
       })
         .filter(([, count]) => count > 0)
         .map(([rule]) => rule),
@@ -3409,6 +3666,22 @@ function runLint(parsed, configData = {}) {
           console.error(`  - duplicate transition_priority=${entry.priority} for ${entry.source_state} -> ${target} (${entry.endpoint})`);
         } else {
           console.error(`  - missing transition_priority for ${entry.source_state} -> ${target} (${entry.endpoint})`);
+        }
+      });
+    }
+  }
+
+  if (ruleConfig.async_contract_for_polling) {
+    if (issues.async_contract_for_polling.length === 0) {
+      console.log("✔ async_contract_for_polling: polling transitions declare a timeout.");
+    } else {
+      console.error(`✘ async_contract_for_polling: ${issues.async_contract_for_polling.length} issue(s).`);
+      issues.async_contract_for_polling.forEach((entry) => {
+        const target = entry.target_state || "<unknown-target>";
+        if (entry.reason === "missing_async_contract") {
+          console.error(`  - missing async_contract for polling transition ${entry.source_state} -> ${target} (${entry.endpoint})`);
+        } else {
+          console.error(`  - async_contract without a positive timeout_ms for polling transition ${entry.source_state} -> ${target} (${entry.endpoint})`);
         }
       });
     }
@@ -4088,6 +4361,34 @@ function runExportDocFlows(parsed) {
   }
 }
 
+function runExportLlmFlows(parsed) {
+  const targetOpenApiFile = parsed.openApiFile || findOpenApiFile(process.cwd());
+  if (!targetOpenApiFile) {
+    console.error("ERROR: Could not find an existing OpenAPI file in this repository.");
+    console.error("Expected one of: openapi.yaml|yml|json, swagger.yaml|yml|json");
+    return 1;
+  }
+
+  try {
+    const result = exportLlmFlows({
+      apiPath: targetOpenApiFile,
+      outputPath: parsed.outputPath,
+      format: parsed.format,
+    });
+
+    console.log(`OpenAPI source: ${targetOpenApiFile}`);
+    console.log(`Output: ${result.outputPath}`);
+    console.log(`Format: ${result.format}`);
+    console.log(`Resources: ${result.resources}`);
+    console.log(`Flow definitions: ${result.flowCount}`);
+    console.log(`Entry points: ${result.entryPoints}`);
+    return 0;
+  } catch (err) {
+    console.error(`ERROR: Could not export llm flows — ${err.message}`);
+    return 1;
+  }
+}
+
 function runGeneratePostman(parsed) {
   const targetOpenApiFile = parsed.openApiFile || findOpenApiFile(process.cwd());
   if (!targetOpenApiFile) {
@@ -4255,6 +4556,10 @@ function main() {
     process.exit(runExportDocFlows(parsed));
   }
 
+  if (parsed.command === "export-llm-flows") {
+    process.exit(runExportLlmFlows(parsed));
+  }
+
   if (parsed.command === "generate-postman") {
     process.exit(runGeneratePostman(parsed));
   }
@@ -4281,6 +4586,10 @@ function main() {
 
   if (parsed.command === "diff") {
     process.exit(runDiff(parsed));
+  }
+
+  if (parsed.command === "migrate") {
+    process.exit(runMigrate(parsed));
   }
 
   if (parsed.command === "lint") {

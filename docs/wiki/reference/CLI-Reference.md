@@ -117,6 +117,23 @@ if (changes > 0) process.exit(1);
 '
 ```
 
+## `migrate`
+
+Generates a migration guide from breaking flow changes between the committed sidecar and the current OpenAPI spec — the same detection `diff --breaking-only` uses, rendered as a document you can hand to API consumers or attach to a release.
+
+```bash
+npx x-openapi-flow migrate [openapi-file] [--flows path] [--format markdown|json] [--out path]
+```
+
+- `markdown` (default) prints a `# Migration Guide` with one section per breaking-change type (`Removed operation flows`, `Changed current_state`, `Removed transitions`) and a `Suggested actions` checklist.
+- `json` prints the same `breaking.changes` structure as `diff --format json`, for scripting.
+- `--out path` writes the guide to a file instead of stdout (for example `--out MIGRATION.md`).
+- Unlike `diff --fail-on-breaking`, `migrate` never exits non-zero on its own — pair it with `diff --breaking-only --fail-on-breaking` in CI, and run `migrate` to produce the accompanying document once a breaking release is confirmed.
+
+```bash
+npx x-openapi-flow migrate openapi.yaml --out MIGRATION.md
+```
+
 ## `lint`
 
 Runs semantic flow lint checks.
@@ -126,7 +143,8 @@ npx x-openapi-flow lint [openapi-file] [--format pretty|json] [--semantic] [--co
 ```
 
 - Rules (MVP): `next_operation_id_exists`, `prerequisite_operation_ids_exist`, `duplicate_transitions`, `terminal_path`.
-- `--semantic` enables optional semantic checks (state naming consistency, ambiguous variants, ambiguous transition mappings).
+- `--semantic` enables optional semantic checks (state naming consistency, ambiguous variants, ambiguous transition mappings, decision rule clarity, transition priority determinism, and `async_contract_for_polling`).
+- `async_contract_for_polling` flags `trigger_type: polling` transitions that don't declare an `async_contract.timeout_ms` — without it, a polling-based transition has no declared bound on how long a consumer (or SDK) should keep polling before giving up.
 - `json` output is stable for CI parsing (`ok`, `ruleConfig`, `issues`, `summary`).
 - Rules can be enabled/disabled in `x-openapi-flow.config.json`:
 
@@ -141,7 +159,8 @@ npx x-openapi-flow lint [openapi-file] [--format pretty|json] [--semantic] [--co
       "semantic": false,
       "decision_rule_clarity": true,
       "evidence_refs_for_decisions": true,
-      "transition_priority_determinism": true
+      "transition_priority_determinism": true,
+      "async_contract_for_polling": true
     }
   }
 }
@@ -200,12 +219,19 @@ npx x-openapi-flow analyze [openapi-file] [--format pretty|json] [--out path] [-
 Generates a flow-aware SDK from OpenAPI + `x-openapi-flow` metadata.
 
 ```bash
-npx x-openapi-flow generate-sdk [openapi-file] --lang typescript [--output path]
+npx x-openapi-flow generate-sdk [openapi-file] --lang typescript|python [--output path]
 ```
 
-- MVP currently supports `--lang typescript`.
+- Supports `--lang typescript` and `--lang python`. Both languages are generated from the same
+  language-agnostic intermediate model (`buildIntermediateModel`), so resource/state naming and
+  lifecycle behavior are identical between them.
 - Reuses lifecycle graph modeling to keep behavior aligned with `validate`, `graph`, and `diff`.
-- Output includes resource classes, state classes, lifecycle helper (`runFlow`) and `flow-model.json`.
+- TypeScript output (`src/`): resource classes, state classes, a `fetch`-based `HttpClient`, a
+  lifecycle helper (`runFlow`), and `flow-model.json`.
+- Python output (`src/`): one module per resource under `resources/`, with a `{Resource}ResourceInstance`
+  base class and one subclass per lifecycle state, a zero-dependency `urllib`-backed `HttpClient`,
+  an `ensure_prerequisites`/`run_flow` helper module, and the same `flow-model.json`. No async —
+  generated methods are plain synchronous calls.
 
 ## `export-doc-flows`
 
@@ -217,6 +243,27 @@ npx x-openapi-flow export-doc-flows [openapi-file] [--output path] [--format mar
 
 - `markdown` generates an API Flows page with Mermaid diagrams and operation-level lifecycle metadata.
 - `json` exports the structured flow model for custom doc portals or Redocly-based rendering.
+
+## `export-llm-flows`
+
+Exports a **machine-oriented flow contract**, not human documentation — the intended reader is a coding agent
+(Claude Code or similar) implementing an integration against this API, not a person browsing docs.
+
+```bash
+npx x-openapi-flow export-llm-flows [openapi-file] [--output path] [--format yaml|json]
+```
+
+- Grouped by resource: `initial_states`, `terminal_states`, and every operation's `method`, `path`, `path_params`,
+  `current_state`, and its full authored `transitions` — unlike `export-doc-flows`'s JSON model (built on the SDK
+  generator's intermediate model), transitions here keep every authored field: `decision_rule`, `evidence_refs`,
+  `prerequisite_operation_ids`, `prerequisite_field_refs`, `propagated_field_refs`, `failure_paths`,
+  `compensation_operation_id`, `async_contract`, `transition_priority`, `operation_role`.
+- Top-level `entry_points`: operationIds with no prerequisites — where an agent should start a new resource lifecycle.
+- `yaml` (default) is more token-efficient for LLM context than `markdown`/`json`; no mermaid diagrams or prose.
+  Default output file: `api-flows.llm.yaml` (or `.json` with `--format json`).
+- Pair it with the base OpenAPI file: this contract intentionally omits request/response schemas, which the
+  OpenAPI file already documents — it only adds the orchestration layer OpenAPI doesn't have.
+- Also exposed as the `export_llm_flows` MCP tool (`x-openapi-flow-mcp`) for agents connected over MCP.
 
 ## `generate-postman`
 
